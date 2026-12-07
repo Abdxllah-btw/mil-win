@@ -30,3 +30,14 @@ Alternate hosts, ping-selected at boot: `x03k89o0jg.wgbos.com`, `d9qj2d9ngy.vupr
 Overlays need teardown (clear interval, restore descriptor, remove node). Repeated installation without teardown builds getter chains and kills the tab.
 
 ## 3. Frame format
+[1 byte total length][1 byte type][payload]
+
+`type` is `0x00` throughout. Payload is base64. **The payload is plaintext protobuf, not encrypted.** It was initially misclassified as ciphertext: base64-decoded protobuf carrying a 32-byte hash is ~50% entropy and looks random. Single-byte XOR brute force over 255 keys produced no consistent key, which was misread as evidence of a block cipher. The correct conclusion came from wrapping `Type.decode` and reading its argument.
+
+## 4. Envelope
+
+`send(headerObject, bodyObject)`, not `(cmd, data)`:
+
+```js
+{cmd: 12019, route: "com_protocol.RocketCrashGetWinReq"}, {betAreaId: 1}
+A bare integer as the first argument produces a packet the server silently drops. This cost several rounds before it was identified.
