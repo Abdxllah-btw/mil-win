@@ -1,6 +1,3 @@
-Use the copy button on the block below — the outer fence is four backticks so the inner code blocks survive intact. Math is plain-text now so it renders anywhere, not just on viewers with LaTeX.
-
-````markdown
 # Reverse Engineering the WG Crash Game (mil.win)
 
 Full technical report: protocol, seed derivation, crash formula, settlement-race analysis.
@@ -429,4 +426,3 @@ The practical play is a target with lead compensation, at a stake sized to a 4.5
 ## Licence
 
 MIT.
-````
