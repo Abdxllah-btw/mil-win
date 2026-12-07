@@ -1,66 +1,47 @@
-# Reverse Engineering the WG Crash Game (mil.win)
+Here's the raw file content — select all, save as README.md. No outer fence, so nothing gets escaped.
 
+Reverse Engineering the WG Crash Game (mil.win)
 Full technical report: protocol, seed derivation, crash formula, settlement-race analysis.
 
-| | |
-|---|---|
-| **Target** | `mil.win`, game `5001` ("Crash"), WG engine `v7.3.4` |
-| **Date** | 2026-12 |
-| **Scope** | Client-side only. No server access, no MITM, no account privileges. |
-| **Result** | Complete characterisation. Not beatable on the client. |
+Target	mil.win, game 5001 ("Crash"), WG engine v7.3.4
+Date	2026-12
+Scope	Client-side only. No server access, no MITM, no account privileges.
+Result	Complete characterisation. Not beatable on the client.
+Warning for re-runners. Build hashes rotate on every deployment. Module names (chunks:///_virtual/WG2.ts, chunks:///_virtual/cc.ts) are stable; JS filenames are not. Any file-based recon must be redone per build. Protobuf namespace and opcode enum are stable.
 
-> **Warning for re-runners.** Build hashes rotate on every deployment. Module names (`chunks:///_virtual/WG2.ts`, `chunks:///_virtual/cc.ts`) are stable; JS filenames are not. Any file-based recon must be redone per build. Protobuf namespace and opcode enum are stable.
+TL;DR
+The crash multiplier is f(SHA-256(seed)) and the formula was recovered exactly, then verified to the cent on fresh samples. The seed is delivered in the same protocol burst as the crash notification, so the crash is knowable only after it is already payable. With measured client RTT of 78 ms, the cash-out packet always arrives after the server has settled. Seed prediction is separately infeasible: 69 samples, zero duplicates, lag-1 correlation −0.050, LCG fit 2/69.
 
----
+Three usable artefacts: the exact formula, the full opcode enum and message schemas, and a direct reqCashout() invocation that bypasses the UI entirely.
 
-## TL;DR
+The single server-side change that would break the game open: moving CommonHashLotterySeedNotify from settle to round-open.
 
-The crash multiplier is `f(SHA-256(seed))` and the formula was recovered **exactly**, then verified to the cent on fresh samples. The seed is delivered in the same protocol burst as the crash notification, so the crash is knowable only after it is already payable. With measured client RTT of 78 ms, the cash-out packet always arrives after the server has settled. Seed prediction is separately infeasible: 69 samples, zero duplicates, lag-1 correlation −0.050, LCG fit 2/69.
-
-Three usable artefacts: the exact formula, the full opcode enum and message schemas, and a direct `reqCashout()` invocation that bypasses the UI entirely.
-
-The single server-side change that would break the game open: moving `CommonHashLotterySeedNotify` from settle to round-open.
-
----
-
-## 1. Target and stack
-
-- Operator `mil.win`; the game runs in a cross-origin iframe at `d1bg3h75551782.cloudfront.net/clientv3/index.html`.
-- Cocos Creator 3.8.3, WebGL canvas, **no DOM text** — scraping the page is useless.
-- Engine module reachable via `System.import('chunks:///_virtual/WG2.ts')`, exposing `WG.network`, `WG.gameControl.model`, `WG.user.blockchainInfo`.
-- Alternate hosts, ping-selected at boot: `x03k89o0jg.wgbos.com`, `d9qj2d9ngy.vuprppwldvo.com`, `140.150.33.90`. Host switching is capped by `MAX_SWITCH_COUNT = 2`; appending `sw_count=2` freezes it.
-- **All instrumentation must run in the iframe console context.** The top window reaches a different `System` and fails with `System is not defined`.
-
----
-
-## 2. Methodology
-
+1. Target and stack
+Operator mil.win; the game runs in a cross-origin iframe at d1bg3h75551782.cloudfront.net/clientv3/index.html.
+Cocos Creator 3.8.3, WebGL canvas, no DOM text — scraping the page is useless.
+Engine module reachable via System.import('chunks:///_virtual/WG2.ts'), exposing WG.network, WG.gameControl.model, WG.user.blockchainInfo.
+Alternate hosts, ping-selected at boot: x03k89o0jg.wgbos.com, d9qj2d9ngy.vuprppwldvo.com, 140.150.33.90. Host switching is capped by MAX_SWITCH_COUNT = 2; appending sw_count=2 freezes it.
+All instrumentation must run in the iframe console context. The top window reaches a different System and fails with System is not defined.
+2. Methodology
 Three primitives, all injected from the console:
 
-1. `WebSocket.prototype.send` patch — captures every outbound frame regardless of which internal wrapper produced it.
-2. `MessageEvent.prototype.data` getter hook — captures inbound at the earliest possible point, before the game's own handler reads it.
-3. Protobuf `Type.decode` wrapping — observes decrypted plaintext and triggers on specific messages.
-
+WebSocket.prototype.send patch — captures every outbound frame regardless of which internal wrapper produced it.
+MessageEvent.prototype.data getter hook — captures inbound at the earliest possible point, before the game's own handler reads it.
+Protobuf Type.decode wrapping — observes decrypted plaintext and triggers on specific messages.
 Every overlay needs teardown (clear interval, restore descriptor, remove node). Repeated installation without teardown builds getter chains and eventually kills the tab.
 
----
-
-## 3. Frame format
+3. Frame format
 [1 byte total length][1 byte type][payload]
+type is 0x00 throughout. Payload is ASCII base64; decode with atob(frame.slice(2, len)).
 
-`type` is `0x00` throughout. Payload is ASCII base64; decode with `atob(frame.slice(2, len))`.
+The payload is plaintext protobuf, not encrypted.
 
-**The payload is plaintext protobuf, not encrypted.**
+This was initially misclassified. Base64-decoded protobuf carrying a 32-byte hash is ~50% entropy and looks random in a hexdump; single-byte XOR brute force over 255 keys produced no consistent key, which was misread as evidence of a block cipher. The correct conclusion came from wrapping Type.decode and reading its argument, which is plainly readable (PKR-51TE-1872207150854, com_protocol...).
 
-This was initially misclassified. Base64-decoded protobuf carrying a 32-byte hash is ~50% entropy and looks random in a hexdump; single-byte XOR brute force over 255 keys produced no consistent key, which was misread as evidence of a block cipher. The correct conclusion came from wrapping `Type.decode` and reading its argument, which is plainly readable (`PKR-51TE-1872207150854`, `com_protocol...`).
+4. Envelope
+The application-layer signature is send(headerObject, bodyObject), not (cmd, data):
 
----
-
-## 4. Envelope
-
-The application-layer signature is **`send(headerObject, bodyObject)`**, not `(cmd, data)`:
-
-```js
+js
 {cmd: 12019, route: "com_protocol.RocketCrashGetWinReq"}, {betAreaId: 1}
 A bare integer as the first argument produces a packet the server silently discards. This cost several test rounds before it was identified from the outbound log.
 
